@@ -633,6 +633,9 @@ html[dir=rtl] button.rd-back:active svg{transform:scaleX(-1) translateX(-2px)}
 .hb-bn{margin:0;font-size:16.5px;line-height:1.85;white-space:pre-line}
 .hb-w{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 10px;border:1px solid var(--line);border-radius:12px;background:var(--bg);min-width:54px;text-align:center}
 :root[data-theme]:not([data-theme="light"]) 
+.hb-copy{display:flex;gap:8px;margin-top:14px}
+.hb-copy button{flex:1;min-height:42px;padding:8px 4px;border:0;border-radius:12px;background:#c9a23f;color:#1a1400;font-family:inherit;font-size:14px;font-weight:700;cursor:pointer}
+.hb-copy button:disabled{opacity:.5}
 /* ===== কাসাসুল রিচ ডিজাইন ===== */
 .qs-rich{padding:20px 18px}
 .qs-rich .qs-p{margin:0 0 14px;font-size:16.5px;line-height:1.95;white-space:pre-line}
@@ -4285,25 +4288,99 @@ function openHadithChapter(k, name, target) {
   }
 }
 
-function hdCopyText(h) {
+// ---- অন্য কিতাবে একই হাদিস খোঁজা (আরবি মতন মিলিয়ে) + কপি ----
+const hdIdx = {};
+function hdGrams(t) {
+  let s = String(t || '').replace(/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه')
+    .replace(/[^\u0621-\u064A]+/g, ' ');
+  const m = s.match(/رسول الله|النبي/);           // সনদ বাদ দেওয়া
+  if (m) s = s.slice(m.index + m[0].length);
+  s = s.replace(/صلي الله عليه وسلم|رضي الله عنه(ما|ا|م)?|رسول الله|النبي/g, ' ');
+  const w = s.split(' ').filter(Boolean), g = new Set();
+  for (let i = 0; i + 2 < w.length; i++) g.add(w[i] + ' ' + w[i + 1] + ' ' + w[i + 2]);
+  return g;
+}
+async function hdFindRefs(h, book) {
+  if (h.x) return h.x;
+  const q = hdGrams(h.ar), found = [];
+  let missed = 0;
+  if (q.size >= 4) for (const b of HADITH_BOOKS) {
+    if (b.id === book.id) continue;
+    try {
+      if (!hdIdx[b.ara]) hdIdx[b.ara] = (await fetchEdition(b.ara)).hadiths.map(x => ({ no: x.hadithnumber, g: hdGrams(x.text) }));
+    } catch (e) { missed++; continue; }
+    let best = null;
+    for (const c of hdIdx[b.ara]) {
+      let n = 0; for (const k of q) if (c.g.has(k)) n++;
+      if (n < 4) continue;
+      const score = n / Math.min(q.size, c.g.size);
+      if (score >= 0.4 && (!best || score > best.score)) best = { b, no: c.no, score };
+    }
+    if (best) found.push(best);
+    await new Promise(r => setTimeout(r));
+  }
+  const res = { found, missed };
+  if (!missed) h.x = res;
+  return res;
+}
+const HD_AR_NAME = { 1: 'صحيح البخاري', 2: 'صحيح مسلم', 3: 'جامع الترمذي', 4: 'سنن النسائي', 5: 'سنن أبي داود', 6: 'سنن ابن ماجه', 7: 'موطأ مالك' };
+const hdArNum = n => String(n).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
+const hdArRef = (b, no) => HD_AR_NAME[b.id] + '، حديث رقم ' + hdArNum(no);
+function hdRefText(r) {
+  let t = r.found.length ? 'অন্য কিতাবে (মিলযুক্ত বর্ণনা):\n' + r.found.map(f => '• ' + hn(f.b) + ', ' + T('হাদিস নং') + ' ' + bn(f.no)).join('\n') : '';
+  if (r.missed) t += (t ? '\n' : '') + '(সব কিতাব যাচাই করা যায়নি)';
+  return t;
+}
+// সনদ বাদ দিয়ে মূল সাহাবী + মতন; নিশ্চিত হতে না পারলে পুরো পাঠ ফেরত
+function hdShortAr(t) {
+  let plain = ''; const map = [];
+  for (let i = 0; i < t.length; i++) {
+    if (/[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640\u200C-\u200F]/.test(t[i])) continue;
+    plain += t[i].replace(/[أإآ]/, 'ا'); map.push(i);
+  }
+  const p = plain.search(/رسول الله|النبي|نبي الله/);
+  if (p < 0) return t;
+  const re = /(^|[\s،,])([وف]?)(عن|سمعت) (?!رسول|النبي|نبي)/g;
+  let m, at = -1;
+  while ((m = re.exec(plain)) && m.index < p) at = m.index + m[1].length + m[2].length;
+  return at < 0 ? t : t.slice(map[at]);
+}
+function hdCopyText(h, mode, refs, book) {
+  if (mode === 'ar') {
+    let t = hdShortAr(h.ar) + '\n\n— ' + hdArRef(book || hd.book, h.no);
+    if (refs && refs.found.length) t += '\n\nوفي كتب أخرى (روايات مشابهة):\n' + refs.found.map(f => '• ' + hdArRef(f.b, f.no)).join('\n');
+    if (refs && refs.missed) t += '\n(لم يتم التحقق من جميع الكتب)';
+    return t;
+  }
   const p = hdSplitNarr(hdClean(h.bn));
-  return [h.ar, (p.narr ? p.narr + '\n' : '') + p.body, '— ' + hn(hd.book) + ', ' + T('হাদিস নং') + ' ' + bn(h.no)].filter(Boolean).join('\n\n');
+  const tr = (p.narr ? p.narr + '\n' : '') + p.body;
+  return [mode !== 'bn' ? h.ar : '', mode !== 'ar' ? tr : '',
+    '— ' + hn(book || hd.book) + ', ' + T('হাদিস নং') + ' ' + bn(h.no),
+    refs ? hdRefText(refs) : ''].filter(Boolean).join('\n\n');
 }
 function hdToast(msg) { try { lodToast(msg); } catch (e) {} }
-async function hdCopy(h) {
-  const t = hdCopyText(h);
-  try { await navigator.clipboard.writeText(t); hdToast(T('কপি হয়েছে')); }
-  catch (e) { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); hdToast(T('কপি হয়েছে')); } catch (_) {} ta.remove(); }
+async function hdCopy(h, mode, btn) {
+  const book = hd.book;
+  let refs = null;
+  if (mode !== 'bn') {
+    if (!h.x) hdToast('অন্য কিতাবে খোঁজা হচ্ছে...');
+    if (btn) btn.disabled = true;
+    refs = await hdFindRefs(h, book);
+    if (btn) btn.disabled = false;
+  }
+  const ok = await copyText(hdCopyText(h, mode, refs, book));
+  hdToast(ok ? T('কপি হয়েছে') : 'খোঁজা শেষ, বাটনটি আবার চাপুন');
 }
 async function hdShare(h) {
-  const t = hdCopyText(h);
+  const book = hd.book, t = hdCopyText(h, 'all', h.x, book);
   if (navigator.share) { try { await navigator.share({ text: t }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
-  hdCopy(h);
+  hdCopy(h, 'all');
 }
 function hdMenu(btn, h) {
   const old = document.querySelector('.hb-menu'); if (old) { const same = old._btn === btn; old.remove(); if (same) return; }
   const m = hdEl('div', 'hb-menu'); m._btn = btn;
-  [[T('কপি করুন'), () => hdCopy(h)], [T('শেয়ার করুন'), () => hdShare(h)]].forEach(([lb, fn]) => {
+  [[T('কপি করুন'), () => hdCopy(h, 'all')], [T('শেয়ার করুন'), () => hdShare(h)]].forEach(([lb, fn]) => {
     const it = hdEl('button', '', lb); it.onclick = () => { m.remove(); fn(); }; m.appendChild(it);
   });
   btn.parentNode.appendChild(m);
@@ -4330,6 +4407,12 @@ function hadithMore() {
     rt.appendChild(mb);
     head.appendChild(rt);
     card.appendChild(head);
+    const row = hdEl('div', 'hb-copy');
+    [['ar', 'আরবি কপি', h.ar], ['bn', 'বাংলা কপি', h.bn], ['all', 'সম্পূর্ণ কপি', true]].forEach(([mode, label, has]) => {
+      if (!has) return;
+      const btn = hdEl('button', '', label); btn.onclick = () => hdCopy(h, mode, btn); row.appendChild(btn);
+    });
+    card.appendChild(row);
     // আরবি পাঠ
     const pa = hdEl('div', 'hb-pane');
     if (h.ar) { const a = hdEl('p', 'hb-ar', h.ar); a.lang = 'ar'; a.dir = 'rtl'; pa.appendChild(a); }
